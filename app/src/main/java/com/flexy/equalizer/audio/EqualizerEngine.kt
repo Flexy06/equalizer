@@ -1,0 +1,238 @@
+package com.flexy.equalizer.audio
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.media.AudioManager
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
+import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Max loudness gain in millibels at slider = 1000 (+12 dB). */
+private const val MAX_LOUDNESS_MB = 1200
+
+/**
+ * Process-wide owner of all audio effects. Effects are attached to the global output mix (session 0)
+ * and to any session a media player announces through [AudioSessionReceiver].
+ */
+class EqualizerEngine private constructor(context: Context) {
+
+    private class Chain(val session: Int) {
+        var eq: Equalizer? = null
+        var bass: BassBoost? = null
+        var virt: Virtualizer? = null
+        var loud: LoudnessEnhancer? = null
+        fun release() {
+            listOf(eq, bass, virt, loud).forEach { runCatching { it?.release() } }
+            eq = null; bass = null; virt = null; loud = null
+        }
+    }
+
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences = appContext.getSharedPreferences("eq", Context.MODE_PRIVATE)
+    private val chains = HashMap<Int, Chain>()
+
+    private val _caps = MutableStateFlow(probeCapabilities())
+    val capabilities: StateFlow<EqCapabilities> = _caps.asStateFlow()
+
+    private val _state = MutableStateFlow(load(_caps.value))
+    val state: StateFlow<EqState> = _state.asStateFlow()
+
+    private val _customPresets = MutableStateFlow(loadCustomPresets())
+    val customPresets: StateFlow<List<Preset>> = _customPresets.asStateFlow()
+
+    private val _themeMode = MutableStateFlow(prefs.getInt("theme", 0)) // 0 system, 1 light, 2 dark
+    val themeMode: StateFlow<Int> = _themeMode.asStateFlow()
+
+    // ---------------------------------------------------------------- lifecycle
+
+    /** Attach to the global mix. Safe to call repeatedly. */
+    @Synchronized
+    fun start() {
+        if (chains[0] == null) attach(0)
+    }
+
+    @Synchronized
+    fun attach(session: Int) {
+        chains.remove(session)?.release()
+        val chain = Chain(session)
+        chain.eq = create { Equalizer(0, session) }
+        chain.bass = create { BassBoost(0, session) }
+        chain.virt = create { Virtualizer(0, session) }
+        chain.loud = create { LoudnessEnhancer(session) }
+        chains[session] = chain
+        apply(chain, _state.value)
+    }
+
+    @Synchronized
+    fun detach(session: Int) {
+        if (session == 0) return
+        chains.remove(session)?.release()
+    }
+
+    @Synchronized
+    fun releaseAll() {
+        chains.values.forEach { it.release() }
+        chains.clear()
+    }
+
+    val isActive: Boolean @Synchronized get() = chains.isNotEmpty()
+
+    // ---------------------------------------------------------------- user actions
+
+    fun setEnabled(on: Boolean) = update { it.copy(enabled = on) }
+
+    fun setBand(index: Int, millibels: Int) {
+        val c = _caps.value
+        update { s ->
+            if (index !in s.bandLevels.indices) s
+            else s.copy(
+                bandLevels = s.bandLevels.toMutableList().also { it[index] = millibels.coerceIn(c.minLevel, c.maxLevel) },
+                presetName = "Custom",
+            )
+        }
+    }
+
+    fun setBass(v: Int) = update { it.copy(bass = v.coerceIn(0, 1000)) }
+    fun setVirtualizer(v: Int) = update { it.copy(virtualizer = v.coerceIn(0, 1000)) }
+    fun setLoudness(v: Int) = update { it.copy(loudness = v.coerceIn(0, 1000)) }
+
+    fun applyPreset(p: Preset) {
+        val levels = Presets.levelsFor(p, _caps.value)
+        update { it.copy(bandLevels = levels, bass = p.bass, virtualizer = p.virtualizer, loudness = p.loudness, presetName = p.name) }
+    }
+
+    fun reset() = applyPreset(Presets.builtIn.first())
+
+    fun saveCustomPreset(name: String) {
+        val clean = name.trim().take(24)
+        if (clean.isEmpty()) return
+        val s = _state.value
+        val dbLevels = s.bandLevels.map { it / 100f }
+        val preset = Preset(clean, dbLevels, s.bass, s.virtualizer, s.loudness)
+        _customPresets.update { list -> list.filterNot { it.name == clean } + preset }
+        prefs.edit().putString("custom", encodeCustom(_customPresets.value)).apply()
+        update { it.copy(presetName = clean) }
+    }
+
+    fun deleteCustomPreset(name: String) {
+        _customPresets.update { list -> list.filterNot { it.name == name } }
+        prefs.edit().putString("custom", encodeCustom(_customPresets.value)).apply()
+        if (_state.value.presetName == name) update { it.copy(presetName = "Custom") }
+    }
+
+    fun setThemeMode(mode: Int) {
+        _themeMode.value = mode
+        prefs.edit().putInt("theme", mode).apply()
+    }
+
+    // ---------------------------------------------------------------- internals
+
+    private fun update(block: (EqState) -> EqState) {
+        val next = block(_state.value)
+        _state.value = next
+        persist(next)
+        synchronized(this) { chains.values.forEach { apply(it, next) } }
+    }
+
+    private fun apply(chain: Chain, s: EqState) {
+        val on = s.enabled
+        runCatching {
+            chain.eq?.let { eq ->
+                val min = eq.bandLevelRange[0]; val max = eq.bandLevelRange[1]
+                for (i in 0 until eq.numberOfBands.toInt()) {
+                    val level = if (on) s.bandLevels.getOrElse(i) { 0 } else 0
+                    eq.setBandLevel(i.toShort(), level.coerceIn(min.toInt(), max.toInt()).toShort())
+                }
+                eq.enabled = on
+            }
+        }.onFailure { Log.w(TAG, "eq", it) }
+        runCatching {
+            chain.bass?.let { if (it.strengthSupported) it.setStrength((if (on) s.bass else 0).toShort()); it.enabled = on && s.bass > 0 }
+        }.onFailure { Log.w(TAG, "bass", it) }
+        runCatching {
+            chain.virt?.let { if (it.strengthSupported) it.setStrength((if (on) s.virtualizer else 0).toShort()); it.enabled = on && s.virtualizer > 0 }
+        }.onFailure { Log.w(TAG, "virt", it) }
+        runCatching {
+            chain.loud?.let {
+                it.setTargetGain(if (on) s.loudness * MAX_LOUDNESS_MB / 1000 else 0)
+                it.enabled = on && s.loudness > 0
+            }
+        }.onFailure { Log.w(TAG, "loud", it) }
+    }
+
+    private inline fun <T : AudioEffect> create(block: () -> T): T? =
+        try { block() } catch (t: Throwable) { Log.w(TAG, "effect unavailable: ${t.message}"); null }
+
+    /** Create throw-away effects on a private session just to learn what the hardware supports. */
+    private fun probeCapabilities(): EqCapabilities {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val session = am.generateAudioSessionId().takeIf { it > 0 } ?: 0
+        var caps = EqCapabilities()
+        create { Equalizer(0, session) }?.let { eq ->
+            try {
+                caps = caps.copy(
+                    hasEqualizer = true,
+                    bandCount = eq.numberOfBands.toInt(),
+                    minLevel = eq.bandLevelRange[0].toInt(),
+                    maxLevel = eq.bandLevelRange[1].toInt(),
+                    centerFreqsHz = (0 until eq.numberOfBands.toInt()).map { eq.getCenterFreq(it.toShort()) / 1000 },
+                )
+            } finally { eq.release() }
+        }
+        create { BassBoost(0, session) }?.let { caps = caps.copy(hasBassBoost = true); it.release() }
+        create { Virtualizer(0, session) }?.let { caps = caps.copy(hasVirtualizer = true); it.release() }
+        create { LoudnessEnhancer(session) }?.let { caps = caps.copy(hasLoudness = true); it.release() }
+        return caps
+    }
+
+    private fun persist(s: EqState) {
+        prefs.edit()
+            .putBoolean("on", s.enabled)
+            .putString("levels", s.bandLevels.joinToString(","))
+            .putInt("bass", s.bass).putInt("virt", s.virtualizer).putInt("loud", s.loudness)
+            .putString("preset", s.presetName)
+            .apply()
+    }
+
+    private fun load(caps: EqCapabilities): EqState {
+        val saved = prefs.getString("levels", null)?.split(",")?.mapNotNull { it.toIntOrNull() }.orEmpty()
+        val levels = List(caps.bandCount) { saved.getOrElse(it) { 0 }.coerceIn(caps.minLevel, caps.maxLevel) }
+        return EqState(
+            enabled = prefs.getBoolean("on", true),
+            bandLevels = levels,
+            bass = prefs.getInt("bass", 0), virtualizer = prefs.getInt("virt", 0), loudness = prefs.getInt("loud", 0),
+            presetName = prefs.getString("preset", "Flat") ?: "Flat",
+        )
+    }
+
+    private fun encodeCustom(list: List<Preset>): String = JSONArray().also { arr ->
+        list.forEach { p ->
+            arr.put(JSONObject().put("n", p.name).put("l", JSONArray(p.levelsDb.map { it.toDouble() }))
+                .put("b", p.bass).put("v", p.virtualizer).put("g", p.loudness))
+        }
+    }.toString()
+
+    private fun loadCustomPresets(): List<Preset> = runCatching {
+        val arr = JSONArray(prefs.getString("custom", "[]"))
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i); val l = o.getJSONArray("l")
+            Preset(o.getString("n"), (0 until l.length()).map { l.getDouble(it).toFloat() }, o.optInt("b"), o.optInt("v"), o.optInt("g"))
+        }
+    }.getOrDefault(emptyList())
+
+    companion object {
+        private const val TAG = "EqualizerEngine"
+        @Volatile private var instance: EqualizerEngine? = null
+        fun get(context: Context): EqualizerEngine =
+            instance ?: synchronized(this) { instance ?: EqualizerEngine(context).also { instance = it } }
+    }
+}
