@@ -3,6 +3,10 @@ package com.flexy.equalizer.audio
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
@@ -49,6 +53,10 @@ class EqualizerEngine private constructor(context: Context) {
     private val _customPresets = MutableStateFlow(loadCustomPresets())
     val customPresets: StateFlow<List<Preset>> = _customPresets.asStateFlow()
 
+    /** How many player sessions we are currently attached to (excluding the global mix). */
+    private val _sessions = MutableStateFlow(0)
+    val sessions: StateFlow<Int> = _sessions.asStateFlow()
+
     private val _themeMode = MutableStateFlow(prefs.getInt("theme", 0)) // 0 system, 1 light, 2 dark
     val themeMode: StateFlow<Int> = _themeMode.asStateFlow()
 
@@ -58,6 +66,38 @@ class EqualizerEngine private constructor(context: Context) {
     @Synchronized
     fun start() {
         if (chains[0] == null) attach(0)
+        startPlaybackWatcher()
+    }
+
+    // ---- Automatic discovery of playing apps (many players never announce their audio session)
+    private val autoSessions = HashSet<Int>()
+    private var watching = false
+    private val playbackCallback by lazy(LazyThreadSafetyMode.NONE) {
+        if (Build.VERSION.SDK_INT >= 26) object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) = syncPlaybackSessions(configs)
+        } else null
+    }
+
+    @Synchronized
+    private fun startPlaybackWatcher() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val cb = playbackCallback ?: return
+        if (watching) { syncPlaybackSessions(am.activePlaybackConfigurations); return }
+        runCatching {
+            am.registerAudioPlaybackCallback(cb, Handler(Looper.getMainLooper()))
+            watching = true
+            syncPlaybackSessions(am.activePlaybackConfigurations)
+        }.onFailure { Log.w(TAG, "playback watcher", it) }
+    }
+
+    @Synchronized
+    private fun syncPlaybackSessions(configs: List<AudioPlaybackConfiguration>) {
+        val method = runCatching { AudioPlaybackConfiguration::class.java.getMethod("getAudioSessionId") }.getOrNull() ?: return
+        val now = configs.mapNotNull { runCatching { method.invoke(it) as Int }.getOrNull() }.filter { it > 0 }.toSet()
+        (now - autoSessions - chains.keys).forEach { attach(it); autoSessions += it }
+        (autoSessions - now).toList().forEach { detach(it); autoSessions -= it }
+        _sessions.value = chains.keys.count { it != 0 }
     }
 
     @Synchronized
@@ -70,18 +110,22 @@ class EqualizerEngine private constructor(context: Context) {
         chain.loud = create { LoudnessEnhancer(session) }
         chains[session] = chain
         apply(chain, _state.value)
+        _sessions.value = chains.keys.count { it != 0 }
     }
 
     @Synchronized
     fun detach(session: Int) {
         if (session == 0) return
         chains.remove(session)?.release()
+        _sessions.value = chains.keys.count { it != 0 }
     }
 
     @Synchronized
     fun releaseAll() {
         chains.values.forEach { it.release() }
         chains.clear()
+        autoSessions.clear()
+        _sessions.value = 0
     }
 
     val isActive: Boolean @Synchronized get() = chains.isNotEmpty()

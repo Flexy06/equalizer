@@ -1,10 +1,8 @@
 package com.flexy.equalizer.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -27,6 +25,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -34,21 +33,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
 @Composable
-fun accentBrush(horizontal: Boolean = true, alpha: Float = 1f): Brush {
-    val c = MaterialTheme.colorScheme
-    val colors = listOf(c.primary.copy(alpha = alpha), c.secondary.copy(alpha = alpha))
-    return if (horizontal) Brush.horizontalGradient(colors) else Brush.verticalGradient(colors.reversed())
-}
-
-@Composable
-fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }
 
@@ -56,12 +43,10 @@ fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
 fun PowerButton(on: Boolean, onToggle: (Boolean) -> Unit) {
     val c = MaterialTheme.colorScheme
     Box(
-        Modifier.size(48.dp).clip(CircleShape)
-            .background(if (on) accentBrush(false) else Brush.linearGradient(listOf(c.surfaceVariant, c.surfaceVariant)))
-            .clickable { onToggle(!on) },
+        Modifier.size(44.dp).clip(CircleShape).background(if (on) c.primary else c.surfaceVariant).clickable { onToggle(!on) },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Default.PowerSettingsNew, if (on) "Turn off" else "Turn on", tint = if (on) Color.White else c.onSurfaceVariant)
+        Icon(Icons.Default.PowerSettingsNew, if (on) "Turn off" else "Turn on", tint = if (on) c.onPrimary else c.onSurfaceVariant, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -69,23 +54,16 @@ fun PowerButton(on: Boolean, onToggle: (Boolean) -> Unit) {
 fun PresetPill(text: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Box(
-        Modifier.clip(RoundedCornerShape(50))
-            .background(if (selected) accentBrush() else Brush.linearGradient(listOf(c.surfaceVariant, c.surfaceVariant)))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+        Modifier.clip(RoundedCornerShape(50)).background(if (selected) c.primary else c.surface)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text(
-            text, style = MaterialTheme.typography.labelLarge,
-            color = if (selected) Color.White else c.onSurface,
-        )
+        Text(text, style = MaterialTheme.typography.labelLarge, color = if (selected) c.onPrimary else c.onSurface)
     }
 }
 
-/**
- * Chunky "fill bar" control: drag or tap anywhere to set the value. Title/value sit on top of the track.
- */
+/** Icon + title + value on one line, a slim slider underneath. */
 @Composable
-fun FillBar(
+fun EffectRow(
     icon: ImageVector,
     title: String,
     valueText: String,
@@ -97,50 +75,30 @@ fun FillBar(
 ) {
     val c = MaterialTheme.colorScheme
     val active = enabled && supported
-    val change by rememberUpdatedState(onChange)
-    val shape = RoundedCornerShape(22.dp)
-    Box(
-        Modifier.fillMaxWidth().height(68.dp).clip(shape).background(c.surfaceVariant)
-            .alpha(if (supported) 1f else 0.5f)
-            .pointerInput(active) {
-                if (!active) return@pointerInput
-                detectTapGestures { change((it.x / size.width).coerceIn(0f, 1f)) }
+    Column(Modifier.fillMaxWidth().alpha(if (supported) 1f else 0.5f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(36.dp).clip(CircleShape).background(if (active) c.primaryContainer else c.surfaceVariant), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = if (active) c.primary else c.onSurfaceVariant, modifier = Modifier.size(20.dp))
             }
-            .pointerInput(active) {
-                if (!active) return@pointerInput
-                detectHorizontalDragGestures(onDragStart = { change((it.x / size.width).coerceIn(0f, 1f)) }) { ch, _ ->
-                    ch.consume(); change((ch.position.x / size.width).coerceIn(0f, 1f))
-                }
-            },
-    ) {
-        val f = fraction.coerceIn(0f, 1f)
-        val fill = if (active) accentBrush(alpha = 0.55f) else Brush.linearGradient(listOf(c.outline, c.outline))
-        Canvas(Modifier.matchParentSize()) {
-            val w = size.width * f
-            if (w > 0f) drawRect(fill, size = Size(w, size.height))
-            if (active && f > 0f) {
-                val hw = 4.dp.toPx()
-                drawRoundRect(
-                    c.onSurface.copy(alpha = 0.9f),
-                    Offset((w - hw - 6.dp.toPx()).coerceAtLeast(6.dp.toPx()), size.height * 0.25f),
-                    Size(hw, size.height * 0.5f), CornerRadius(hw / 2),
-                )
-            }
-        }
-        Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = c.onSurface, modifier = Modifier.size(24.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = c.onSurface)
+                Text(title, style = MaterialTheme.typography.titleSmall)
                 val sub = if (!supported) "Not supported on this device" else hint
                 if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
             }
-            Text(valueText, style = MaterialTheme.typography.titleMedium, color = c.onSurface)
+            Text(valueText, style = MaterialTheme.typography.titleMedium, color = if (active) c.primary else c.onSurfaceVariant)
         }
+        Slider(
+            value = fraction, onValueChange = onChange, enabled = active,
+            colors = SliderDefaults.colors(
+                thumbColor = c.primary, activeTrackColor = c.primary, inactiveTrackColor = c.surfaceVariant,
+                disabledThumbColor = c.outline, disabledActiveTrackColor = c.outline, disabledInactiveTrackColor = c.surfaceVariant,
+            ),
+        )
     }
 }
 
-/** Vertical EQ band: pill track, fills from the 0 dB centre line towards the knob. */
+/** Vertical EQ band: thin track, fills from the 0 dB line to a round knob. */
 @Composable
 fun BandBar(
     value: Float, min: Float, max: Float, onChange: (Float) -> Unit,
@@ -149,7 +107,6 @@ fun BandBar(
     val c = MaterialTheme.colorScheme
     val change by rememberUpdatedState(onChange)
     val accent = if (enabled) c.primary else c.outline
-    val accent2 = if (enabled) c.secondary else c.outline
     Canvas(
         modifier
             .pointerInput(enabled, min, max) {
@@ -163,39 +120,32 @@ fun BandBar(
                 }
             },
     ) {
-        val w = 34.dp.toPx()
-        val x = (size.width - w) / 2
-        val r = CornerRadius(w / 2)
-        drawRoundRect(c.surfaceVariant, Offset(x, 0f), Size(w, size.height), r)
+        val w = 8.dp.toPx()
+        val x = size.width / 2
+        val knobR = 13.dp.toPx()
+        val top = knobR; val bottom = size.height - knobR
+        val mid = (top + bottom) / 2
+        drawRoundRect(c.surfaceVariant, Offset(x - w / 2, top), Size(w, bottom - top), CornerRadius(w / 2))
         val frac = ((value - min) / (max - min)).coerceIn(0f, 1f)
-        val ky = size.height - frac * size.height
-        val mid = size.height / 2
-        val top = minOf(ky, mid); val h = abs(ky - mid)
-        if (h > 0f) {
-            drawRoundRect(
-                Brush.verticalGradient(listOf(accent, accent2), 0f, size.height),
-                Offset(x, top), Size(w, h), r,
-            )
+        val ky = bottom - frac * (bottom - top)
+        if (abs(ky - mid) > 0.5f) {
+            drawRoundRect(accent, Offset(x - w / 2, minOf(ky, mid)), Size(w, abs(ky - mid)), CornerRadius(w / 2))
         }
-        drawLine(c.onSurfaceVariant.copy(alpha = 0.5f), Offset(x + 6.dp.toPx(), mid), Offset(x + w - 6.dp.toPx(), mid), 2.dp.toPx(), StrokeCap.Round)
-        // knob
-        val kh = 8.dp.toPx()
-        val kyc = ky.coerceIn(kh / 2 + 2.dp.toPx(), size.height - kh / 2 - 2.dp.toPx())
-        drawRoundRect(
-            if (enabled) Color.White else c.outline, Offset(x - 4.dp.toPx(), kyc - kh / 2), Size(w + 8.dp.toPx(), kh), CornerRadius(kh / 2),
-        )
+        drawLine(c.onSurfaceVariant.copy(alpha = 0.6f), Offset(x - 9.dp.toPx(), mid), Offset(x + 9.dp.toPx(), mid), 1.5.dp.toPx())
+        drawCircle(accent, knobR, Offset(x, ky))
+        drawCircle(c.surface, 5.dp.toPx(), Offset(x, ky))
     }
 }
 
-/** Glowing frequency-response curve. */
+/** Frequency-response curve: one clean line with a soft fill. */
 @Composable
 fun ResponseCurve(levels: List<Int>, min: Int, max: Int, enabled: Boolean, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
-    val brush = accentBrush()
+    val tint = if (enabled) c.primary else c.onSurfaceVariant.copy(alpha = 0.5f)
     Canvas(modifier) {
         if (levels.size < 2) return@Canvas
         val n = levels.size
-        val padY = 10.dp.toPx()
+        val padY = 8.dp.toPx()
         fun px(i: Int) = size.width * (i + 0.5f) / n
         fun py(l: Int) = padY + (size.height - 2 * padY) * (1f - (l - min).toFloat() / (max - min))
         val path = Path().apply {
@@ -208,14 +158,8 @@ fun ResponseCurve(levels: List<Int>, min: Int, max: Int, enabled: Boolean, modif
             lineTo(size.width, py(levels[n - 1]))
         }
         val area = Path().apply { addPath(path); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-        val tint = if (enabled) c.primary else c.outline
-        drawPath(area, Brush.verticalGradient(listOf(tint.copy(alpha = 0.32f), Color.Transparent)))
+        drawPath(area, Brush.verticalGradient(listOf(tint.copy(alpha = 0.18f), Color.Transparent)))
         drawLine(c.outline, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1.dp.toPx())
-        if (enabled) {
-            drawPath(path, c.secondary.copy(alpha = 0.18f), style = Stroke(12.dp.toPx(), cap = StrokeCap.Round))
-            drawPath(path, brush, style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
-        } else {
-            drawPath(path, c.outline, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
-        }
+        drawPath(path, tint, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }

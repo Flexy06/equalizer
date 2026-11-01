@@ -15,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -32,16 +31,14 @@ fun EqualizerScreen(vm: MainViewModel) {
     val custom by engine.customPresets.collectAsStateWithLifecycle()
     val volume by vm.volume.collectAsStateWithLifecycle()
     val themeMode by engine.themeMode.collectAsStateWithLifecycle()
+    val sessions by engine.sessions.collectAsStateWithLifecycle()
 
     var saveDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
     val on = state.enabled
     val c = MaterialTheme.colorScheme
 
-    Box(
-        Modifier.fillMaxSize().background(c.background)
-            .background(Brush.verticalGradient(listOf(c.primary.copy(alpha = 0.20f), androidx.compose.ui.graphics.Color.Transparent), endY = 900f)),
-    ) {
+    Box(Modifier.fillMaxSize().background(c.background)) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                 .statusBarsPadding().navigationBarsPadding().padding(horizontal = 18.dp),
@@ -52,7 +49,7 @@ fun EqualizerScreen(vm: MainViewModel) {
                 Column(Modifier.weight(1f)) {
                     Text("Equalizer", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        if (on) "Active · ${state.presetName}" else "Off",
+                        if (!on) "Off" else if (sessions > 0) "${state.presetName} · $sessions app${if (sessions > 1) "s" else ""} connected" else state.presetName,
                         style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant,
                     )
                 }
@@ -67,7 +64,7 @@ fun EqualizerScreen(vm: MainViewModel) {
             }
 
             if (!caps.hasEqualizer && !caps.hasBassBoost && !caps.hasVirtualizer && !caps.hasLoudness) {
-                GlassCard {
+                Card {
                     Text(
                         "This device doesn't expose system audio effects, so some controls may have no audible effect.",
                         style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
@@ -75,8 +72,19 @@ fun EqualizerScreen(vm: MainViewModel) {
                 }
             }
 
+            if (on && sessions == 0) {
+                Card {
+                    Text("Waiting for audio", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Start playing music. The equalizer attaches to playing apps automatically. If you hear no change, " +
+                            "your player may not support system equalizers (try Spotify, YouTube Music, VLC or Poweramp).",
+                        style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant,
+                    )
+                }
+            }
+
             // ---- Hero curve
-            GlassCard {
+            Card {
                 ResponseCurve(state.bandLevels, caps.minLevel, caps.maxLevel, on, Modifier.fillMaxWidth().height(120.dp))
             }
 
@@ -97,7 +105,7 @@ fun EqualizerScreen(vm: MainViewModel) {
             }
 
             // ---- Bands
-            GlassCard {
+            Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Bands", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     Text(
@@ -127,29 +135,31 @@ fun EqualizerScreen(vm: MainViewModel) {
             }
 
             // ---- Effects
-            Text("Effects", style = MaterialTheme.typography.titleMedium)
-            FillBar(
+            Card {
+            EffectRow(
                 Icons.Default.Waves, "Bass boost", "${state.bass / 10}%", state.bass / 1000f,
                 { engine.setBass((it * 1000).roundToInt()) }, on, caps.hasBassBoost || caps.hasEqualizer,
                 hint = "Deep low-end punch",
             )
-            FillBar(
+            EffectRow(
                 Icons.Default.Campaign, "Loudness", "+%.1f dB".format(state.loudness * 12f / 1000f), state.loudness / 1000f,
                 { engine.setLoudness((it * 1000).roundToInt()) }, on, caps.hasLoudness,
                 hint = if (state.loudness > 700) "High gain may distort" else "Extra gain on top of volume",
             )
-            FillBar(
+            EffectRow(
                 Icons.Default.Headphones, "Virtualizer", "${state.virtualizer / 10}%", state.virtualizer / 1000f,
                 { engine.setVirtualizer((it * 1000).roundToInt()) }, on, caps.hasVirtualizer,
                 hint = "Wider surround stage",
             )
+            }
 
             // ---- Volume
-            Text("Volume", style = MaterialTheme.typography.titleMedium)
-            FillBar(
+            Card {
+            EffectRow(
                 if (volume == 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                 "Media volume", "${(volume * 100).roundToInt()}%", volume, vm::setVolume, enabled = true,
             )
+            }
             Spacer(Modifier.height(28.dp))
         }
     }
