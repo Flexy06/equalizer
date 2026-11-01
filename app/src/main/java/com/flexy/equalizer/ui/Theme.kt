@@ -7,27 +7,24 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-private val Violet = Color(0xFF6C5CE7)
-private val Cyan = Color(0xFF00B8D4)
-
 private val Light = lightColorScheme(
-    primary = Violet, onPrimary = Color.White,
-    secondary = Cyan, onSecondary = Color.White,
-    primaryContainer = Color(0xFFE6E2FF), onPrimaryContainer = Color(0xFF1E1470),
-    background = Color(0xFFF7F8FC), onBackground = Color(0xFF14161D),
-    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF14161D),
-    surfaceVariant = Color(0xFFE9EBF3), onSurfaceVariant = Color(0xFF5A5F70),
-    outline = Color(0xFFC5C9D8),
+    primary = Color(0xFF6B4EFF), onPrimary = Color.White,
+    secondary = Color(0xFF00A7C4), onSecondary = Color.White,
+    primaryContainer = Color(0xFFE7E2FF), onPrimaryContainer = Color(0xFF1B0F6B),
+    background = Color(0xFFF3F4FA), onBackground = Color(0xFF12141C),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF12141C),
+    surfaceVariant = Color(0xFFE8EAF4), onSurfaceVariant = Color(0xFF5B6074),
+    outline = Color(0xFFD3D6E4),
 )
 
 private val Dark = darkColorScheme(
-    primary = Color(0xFF9D92FF), onPrimary = Color(0xFF1A1250),
-    secondary = Color(0xFF38D5EC), onSecondary = Color(0xFF00363F),
-    primaryContainer = Color(0xFF2B2565), onPrimaryContainer = Color(0xFFE6E2FF),
-    background = Color(0xFF0D0F14), onBackground = Color(0xFFEDEEF4),
-    surface = Color(0xFF171A22), onSurface = Color(0xFFEDEEF4),
-    surfaceVariant = Color(0xFF232733), onSurfaceVariant = Color(0xFF9BA1B5),
-    outline = Color(0xFF3A4052),
+    primary = Color(0xFF8E7BFF), onPrimary = Color.White,
+    secondary = Color(0xFF22E0FF), onSecondary = Color(0xFF00252C),
+    primaryContainer = Color(0xFF2A2366), onPrimaryContainer = Color(0xFFE7E2FF),
+    background = Color(0xFF07080D), onBackground = Color(0xFFF1F2F8),
+    surface = Color(0xFF12141C), onSurface = Color(0xFFF1F2F8),
+    surfaceVariant = Color(0xFF1D2030), onSurfaceVariant = Color(0xFF9097AE),
+    outline = Color(0xFF2A2E42),
 )
 
 /** [themeMode]: 0 = follow system, 1 = light, 2 = dark. */

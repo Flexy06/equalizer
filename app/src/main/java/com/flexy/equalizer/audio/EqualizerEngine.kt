@@ -145,21 +145,36 @@ class EqualizerEngine private constructor(context: Context) {
 
     private fun apply(chain: Chain, s: EqState) {
         val on = s.enabled
+        // Bass boost is applied twice: through the hardware BassBoost effect (when the device has a working one)
+        // AND as a low-shelf on the equalizer's lowest bands. Many devices ship a BassBoost that silently does nothing,
+        // the shelf guarantees an audible result wherever the equalizer works.
+        val hwBass = chain.bass?.let { runCatching { it.strengthSupported }.getOrDefault(false) } == true
+        val shelfScale = if (hwBass) 0.6f else 1f
+        val freqs = _caps.value.centerFreqsHz
         runCatching {
             chain.eq?.let { eq ->
-                val min = eq.bandLevelRange[0]; val max = eq.bandLevelRange[1]
+                val min = eq.bandLevelRange[0].toInt(); val max = eq.bandLevelRange[1].toInt()
                 for (i in 0 until eq.numberOfBands.toInt()) {
-                    val level = if (on) s.bandLevels.getOrElse(i) { 0 } else 0
-                    eq.setBandLevel(i.toShort(), level.coerceIn(min.toInt(), max.toInt()).toShort())
+                    val hz = freqs.getOrElse(i) { eq.getCenterFreq(i.toShort()) / 1000 }
+                    val shelfDb = when { hz <= 120 -> 6f; hz <= 300 -> 3f; hz <= 500 -> 1f; else -> 0f }
+                    val shelf = (shelfDb * 100 * shelfScale * s.bass / 1000f).toInt()
+                    val level = if (on) s.bandLevels.getOrElse(i) { 0 } + shelf else 0
+                    eq.setBandLevel(i.toShort(), level.coerceIn(min, max).toShort())
                 }
                 eq.enabled = on
             }
         }.onFailure { Log.w(TAG, "eq", it) }
         runCatching {
-            chain.bass?.let { if (it.strengthSupported) it.setStrength((if (on) s.bass else 0).toShort()); it.enabled = on && s.bass > 0 }
+            chain.bass?.let {
+                it.enabled = on && s.bass > 0
+                runCatching { it.setStrength((if (on) s.bass else 0).toShort()) }
+            }
         }.onFailure { Log.w(TAG, "bass", it) }
         runCatching {
-            chain.virt?.let { if (it.strengthSupported) it.setStrength((if (on) s.virtualizer else 0).toShort()); it.enabled = on && s.virtualizer > 0 }
+            chain.virt?.let {
+                it.enabled = on && s.virtualizer > 0
+                runCatching { it.setStrength((if (on) s.virtualizer else 0).toShort()) }
+            }
         }.onFailure { Log.w(TAG, "virt", it) }
         runCatching {
             chain.loud?.let {
