@@ -98,18 +98,17 @@ class EqualizerEngine private constructor(context: Context) {
         (now - autoSessions - chains.keys).forEach { attach(it); autoSessions += it }
         (autoSessions - now).toList().forEach { detach(it); autoSessions -= it }
         _sessions.value = chains.keys.count { it != 0 }
+        if (now.isNotEmpty()) chains.values.forEach { apply(it, _state.value) }
     }
 
     @Synchronized
     fun attach(session: Int) {
         chains.remove(session)?.release()
         val chain = Chain(session)
-        chain.eq = create { Equalizer(0, session) }
-        chain.bass = create { BassBoost(0, session) }
-        chain.virt = create { Virtualizer(0, session) }
-        chain.loud = create { LoudnessEnhancer(session) }
+        ensure(chain)
         chains[session] = chain
         apply(chain, _state.value)
+        scheduleReapply()
         _sessions.value = chains.keys.count { it != 0 }
     }
 
@@ -187,7 +186,49 @@ class EqualizerEngine private constructor(context: Context) {
         synchronized(this) { chains.values.forEach { apply(it, next) } }
     }
 
+    /** (Re)create any effect that is missing or whose control was taken by another app. */
+    private fun ensure(chain: Chain) {
+        fun <T : AudioEffect> fix(cur: T?, make: () -> T?): T? {
+            if (cur != null && runCatching { cur.hasControl() }.getOrDefault(false)) return cur
+            runCatching { cur?.release() }
+            return make()
+        }
+        chain.eq = fix(chain.eq) { create { Equalizer(0, chain.session) } }
+        chain.bass = fix(chain.bass) { create { BassBoost(0, chain.session) } }
+        chain.virt = fix(chain.virt) { create { Virtualizer(0, chain.session) } }
+        chain.loud = fix(chain.loud) { create { LoudnessEnhancer(chain.session) } }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** Players often build their own effect chain a moment after announcing a session; re-apply ours afterwards. */
+    private fun scheduleReapply() {
+        listOf(600L, 2500L).forEach { d ->
+            handler.postDelayed({ synchronized(this) { chains.values.forEach { apply(it, _state.value) } } }, d)
+        }
+    }
+
+    /** Human-readable status of every effect, shown in the in-app diagnostics dialog. */
+    @Synchronized
+    fun diagnostics(): String = buildString {
+        val c = _caps.value
+        appendLine("Device effects: EQ=${c.hasEqualizer} Bass=${c.hasBassBoost} Virt=${c.hasVirtualizer} Loud=${c.hasLoudness}")
+        appendLine("Bands: ${c.centerFreqsHz} Hz, range ${c.minLevel}..${c.maxLevel} mB")
+        if (chains.isEmpty()) appendLine("\nNo sessions attached.")
+        chains.values.sortedBy { it.session }.forEach { ch ->
+            appendLine("\nSession ${if (ch.session == 0) "0 (global mix)" else ch.session}")
+            fun line(name: String, e: AudioEffect?, extra: () -> String = { "" }) =
+                appendLine(if (e == null) "  $name: not created" else
+                    "  $name: control=${runCatching { e.hasControl() }.getOrNull()} enabled=${runCatching { e.enabled }.getOrNull()} ${runCatching { extra() }.getOrDefault("")}")
+            line("EQ", ch.eq) { "levels=" + (0 until (ch.eq?.numberOfBands ?: 0)).map { ch.eq?.getBandLevel(it.toShort()) } }
+            line("Bass", ch.bass) { "supported=${ch.bass?.strengthSupported} strength=${ch.bass?.roundedStrength}" }
+            line("Virtualizer", ch.virt) { "supported=${ch.virt?.strengthSupported} strength=${ch.virt?.roundedStrength}" }
+            line("Loudness", ch.loud) { "gain=${ch.loud?.targetGain}mB" }
+        }
+    }
+
     private fun apply(chain: Chain, s: EqState) {
+        ensure(chain)
         val on = s.enabled
         // Bass boost is applied twice: through the hardware BassBoost effect (when the device has a working one)
         // AND as a low-shelf on the equalizer's lowest bands. Many devices ship a BassBoost that silently does nothing,
@@ -197,6 +238,7 @@ class EqualizerEngine private constructor(context: Context) {
         val freqs = _caps.value.centerFreqsHz
         runCatching {
             chain.eq?.let { eq ->
+                eq.enabled = on
                 val min = eq.bandLevelRange[0].toInt(); val max = eq.bandLevelRange[1].toInt()
                 for (i in 0 until eq.numberOfBands.toInt()) {
                     val hz = freqs.getOrElse(i) { eq.getCenterFreq(i.toShort()) / 1000 }

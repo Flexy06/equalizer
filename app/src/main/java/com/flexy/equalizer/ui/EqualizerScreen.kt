@@ -35,6 +35,7 @@ fun EqualizerScreen(vm: MainViewModel) {
 
     var saveDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
+    var diagnostics by remember { mutableStateOf<String?>(null) }
     val on = state.enabled
     val c = MaterialTheme.colorScheme
 
@@ -149,7 +150,7 @@ fun EqualizerScreen(vm: MainViewModel) {
             EffectRow(
                 Icons.Default.Headphones, "Virtualizer", "${state.virtualizer / 10}%", state.virtualizer / 1000f,
                 { engine.setVirtualizer((it * 1000).roundToInt()) }, on, caps.hasVirtualizer,
-                hint = "Wider surround stage",
+                hint = "Works best with headphones",
             )
             }
 
@@ -160,10 +161,21 @@ fun EqualizerScreen(vm: MainViewModel) {
                 "Media volume", "${(volume * 100).roundToInt()}%", volume, vm::setVolume, enabled = true,
             )
             }
+            TextButton({ diagnostics = engine.diagnostics() }, Modifier.align(Alignment.CenterHorizontally)) {
+                Text("Diagnostics", color = c.onSurfaceVariant)
+            }
             Spacer(Modifier.height(28.dp))
         }
     }
 
+    diagnostics?.let { text ->
+        AlertDialog(
+            onDismissRequest = { diagnostics = null },
+            title = { Text("Diagnostics") },
+            text = { Text(text, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall) },
+            confirmButton = { TextButton({ diagnostics = null }) { Text("Close") } },
+        )
+    }
     if (saveDialog) {
         var name by remember { mutableStateOf("") }
         AlertDialog(
